@@ -163,9 +163,12 @@ UR12E_DH = [
     (0.11655, 0.0, 0.0),
 ]
 BASE_LINK_TO_BASE: Matrix = [[-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+# Rz(7pi/8) . T(0, 0, 0.1314) . Rz(-pi/2): the tool assembly turned 7pi/8 about tool0 +z, as on the
+# real arm and in Reality Check, then its gripperframe 0.1314 m along the approach.
+_PALM_TWIST = 7 * math.pi / 8 - math.pi / 2
 TOOL0_TO_PALM: Matrix = [
-    [0, 1, 0, 0],
-    [-1, 0, 0, 0],
+    [math.cos(_PALM_TWIST), -math.sin(_PALM_TWIST), 0, 0],
+    [math.sin(_PALM_TWIST), math.cos(_PALM_TWIST), 0, 0],
     [0, 0, 1, 0.1314],
     [0, 0, 0, 1],
 ]

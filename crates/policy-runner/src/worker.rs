@@ -198,4 +198,25 @@ mod tests {
     fn start_move_duration(from: Joints) -> Duration {
         start_move(&from, &START_POSE).unwrap()
     }
+
+    /// The palm the policy is first sent: `tool0(START_POSE) · Rz(7π/8) · T(0, 0, 0.1314) ·
+    /// Rz(−π/2)` in `base_link`, computed independently from `ur12e.urdf` and signed by
+    /// `mujoco.mju_mat2Quat`, as Reality Check's `gripperframe` is.
+    #[test]
+    fn start_pose_palm_matches_reality_check() {
+        let palm = policy_contract::kinematics::palm_pose(&START_POSE);
+        let expected_pos = [0.525_392_450_107, -0.066_382_726_109, 0.397_447_077_665];
+        let expected_quat = [
+            -0.003_997_024_467,
+            0.006_454_020_676,
+            0.999_970_641_271,
+            -0.001_042_117_77,
+        ];
+        for (actual, expected) in palm.position.iter().zip(expected_pos) {
+            assert!((actual - expected).abs() < 1e-9, "{:?}", palm.position);
+        }
+        for (actual, expected) in palm.orientation.iter().zip(expected_quat) {
+            assert!((actual - expected).abs() < 1e-9, "{:?}", palm.orientation);
+        }
+    }
 }

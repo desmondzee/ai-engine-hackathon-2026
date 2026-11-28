@@ -17,7 +17,7 @@ private container network. Set `--policy` to its HTTP origin.
 | `goal` | Finished scene `wrist`, `left` and `right` images from the selected variant. A policy can ignore them. |
 | `proprio.joint_pos`, `proprio.joint_vel` | Shoulder pan, shoulder lift, elbow, wrists 1–3, in radians and radians/second |
 | `proprio.gripper` | Measured opening, 0 closed and 1 fully open |
-| `proprio.ee_pos`, `proprio.ee_quat` | Nominal palm pose in robot `base_link`, in metres and unit wxyz quaternion, with palm +Z pointing along approach and +Y along finger opening |
+| `proprio.ee_pos`, `proprio.ee_quat` | Palm pose in robot `base_link` (the DH base turned 180° about z), in metres and unit wxyz quaternion signed as MuJoCo's `mju_mat2Quat`: `tool0(q) · Rz(7π/8) · T(0, 0, 0.1314) · Rz(−π/2)`, Reality Check's `gripperframe`. The tool assembly is turned 7π/8 about tool0 +z on the real arm and in the simulator alike, so `joint_pos` and actions are the arm's raw joints. Palm +Z points along approach and +Y along finger opening |
 
 All six views are standard-base64 RGB 640×360 JPEGs. The goal is constant throughout
 the episode. Organizer task IDs are sent only as their policy-facing aliases 1–4.
