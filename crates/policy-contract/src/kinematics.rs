@@ -45,55 +45,64 @@ const UR12E: [DhLink; 6] = [
     },
 ];
 
-/// The wrist bracket in `robot/gripper.urdf.xacro`, which also carries the camera. Its face is
-/// turned 22.5° from the flange's so that both can be bolted on, and the gripper turns with it.
-const BRACKET_THICKNESS: f64 = 0.0244;
-const BRACKET_TWIST: f64 = -FRAC_PI_8;
-const V3_PALM_IN_TOOL0_Z: f64 = 0.1314;
-
-/// Where the training simulation, whose gripper is bolted straight onto the flange, has the palm.
-const PALM_OFFSET_IN_GRIPPER_MOUNT: Vector3<f64> = Vector3::new(0.0, 0.107, 0.0);
+/// The tool assembly (wrist bracket, camera and gripper) is mounted turned 7π/8 about tool0 +z, on
+/// the real arm as in Reality Check's simulator.
+const TOOL_MOUNT_TWIST: f64 = 7.0 * FRAC_PI_8;
+/// The 24.4 mm bracket, the 7 mm Robotiq coupling and 100 mm on to the palm.
+const PALM_IN_TOOL_MOUNT_Z: f64 = 0.1314;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PalmPose {
     pub position: [f64; 3],
-    /// `w, x, y, z`, with its largest-magnitude component positive.
+    /// `w, x, y, z`, signed as `MuJoCo`'s `mju_mat2Quat` signs the simulator's `ee_quat`.
     pub orientation: [f64; 4],
 }
 
 /// The palm's pose in `base_link`, which is the DH base (`base`) turned 180° about z.
+///
+/// It is Reality Check's `gripperframe`, `tool0(q) · Rz(7π/8) · T(0, 0, 0.1314) · Rz(−π/2)`,
+/// approaching along +z with the fingers opening along +y.
 #[must_use]
 pub fn palm_pose(joints: &Joints) -> PalmPose {
-    // Contract v3 uses the simulator's nominal gripperframe (+Z approach, +Y opening).
-    // The physical mount and measured kinematics require independent real-cell calibration.
-    let tool0_to_palm =
-        Isometry3::new(Vector3::z() * V3_PALM_IN_TOOL0_Z, Vector3::z() * -FRAC_PI_2);
-    PalmPose::new(&(tool0_pose(joints) * tool0_to_palm))
+    PalmPose::new(&(tool0_pose(joints) * tool0_to_palm()))
 }
 
-/// The legacy demonstration recorder's original physical-bracket convention.
+/// The same as [`palm_pose`], so that recordings follow the API's convention.
 #[must_use]
 pub fn recorder_palm_pose(joints: &Joints) -> PalmPose {
-    PalmPose::new(&(tool0_pose(joints) * tool0_to_gripper_mount() * gripper_mount_to_palm()))
+    palm_pose(joints)
+}
+
+fn tool0_to_palm() -> Isometry3<f64> {
+    Isometry3::rotation(Vector3::z() * TOOL_MOUNT_TWIST)
+        * Isometry3::translation(0.0, 0.0, PALM_IN_TOOL_MOUNT_Z)
+        * Isometry3::rotation(Vector3::z() * -FRAC_PI_2)
 }
 
 impl PalmPose {
     fn new(palm: &Isometry3<f64>) -> Self {
         let position = palm.translation.vector;
         let rotation = palm.rotation;
-        let mut orientation = [rotation.w, rotation.i, rotation.j, rotation.k];
-        // On a tie the first component, in `w, x, y, z` order, decides the sign; `max_by` returns the
-        // last of equals, hence the reversal.
-        let largest = orientation
-            .iter()
-            .rev()
-            .max_by(|a, b| a.abs().total_cmp(&b.abs()));
-        if largest.is_some_and(|&c| c < 0.0) {
-            orientation = orientation.map(|c| -c);
-        }
+        let orientation = [rotation.w, rotation.i, rotation.j, rotation.k];
+        // `mju_mat2Quat` makes w positive while the trace is, and otherwise the component of the
+        // largest diagonal element; its strict comparisons give a tie to the later one.
+        let diagonal = rotation.to_rotation_matrix().into_inner().diagonal();
+        let positive = if diagonal.sum() > 0.0 {
+            0
+        } else if diagonal.x > diagonal.y && diagonal.x > diagonal.z {
+            1
+        } else if diagonal.y > diagonal.z {
+            2
+        } else {
+            3
+        };
         Self {
             position: [position.x, position.y, position.z],
-            orientation,
+            orientation: if orientation[positive] < 0.0 {
+                orientation.map(|c| -c)
+            } else {
+                orientation
+            },
         }
     }
 }
@@ -118,27 +127,12 @@ fn dh_transform(link: &DhLink, theta: f64) -> Isometry3<f64> {
     Isometry3::from_parts(translation, rotation)
 }
 
-fn tool0_to_gripper_mount() -> Isometry3<f64> {
-    Isometry3::new(
-        Vector3::z() * BRACKET_THICKNESS,
-        Vector3::z() * BRACKET_TWIST,
-    )
-}
-
-fn gripper_mount_to_palm() -> Isometry3<f64> {
-    let palm_axes_in_gripper_mount = [-Vector3::x(), Vector3::z(), Vector3::y()];
-    Isometry3::from_parts(
-        PALM_OFFSET_IN_GRIPPER_MOUNT.into(),
-        UnitQuaternion::from_basis_unchecked(&palm_axes_in_gripper_mount),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ARM_JOINTS;
     use approx::assert_abs_diff_eq;
-    use nalgebra::{Rotation3, Unit, Vector4};
+    use nalgebra::{Unit, Vector4};
     use roxmltree::{Document, Node};
     use std::{process::Command, sync::LazyLock};
     use test_case::test_case;
@@ -151,8 +145,21 @@ mod tests {
         .unwrap()
     });
 
-    #[test_case([0.0;6], [1.18425,0.4221,0.06085],[0.5,-0.5,0.5,0.5])]
-    #[test_case([0.2,-1.1,1.3,-0.9,-1.5,0.4], [0.673560537,0.332125508,0.362193317],[0.093908217,0.900117085,-0.105314716,-0.412164154])]
+    /// Reality Check's `HOME_Q`.
+    const START_POSE: Joints = [
+        -2.932_028,
+        -1.278_959,
+        -2.076_159,
+        -1.365_526,
+        1.570_474,
+        0.615_173_307,
+    ];
+
+    /// Reality Check's `gripperframe` in `base_link`, from `rc_engine.embodiment.robot_spec()` on
+    /// `MuJoCo` 4.0.1, and its `mju_mat2Quat`. In the second the largest component is negative.
+    #[test_case(START_POSE, [0.525_392_450, -0.066_382_726, 0.397_447_078], [-0.003_997_024, 0.006_454_021, 0.999_970_641, -0.001_042_118]; "start pose")]
+    #[test_case([-1.54, -0.345, 0.029, 0.336, 3.113, 1.839], [-0.039_037_554, -1.126_273_645, 0.445_564_254], [0.520_668_067, -0.446_652_774, -0.548_440_670, 0.478_141_084]; "positive trace")]
+    #[test_case([-0.451, 0.149, 2.342, -0.979, 0.567, 1.154], [0.202_435_442, 0.327_845_891, -0.396_406_236], [-0.479_088_392, 0.728_234_582, -0.487_608_752, -0.048_850_911]; "largest diagonal x")]
     fn simulator_palm_fixture(joints: Joints, xyz: [f64; 3], wxyz: [f64; 4]) {
         let pose = palm_pose(&joints);
         assert_abs_diff_eq!(
@@ -160,9 +167,18 @@ mod tests {
             Vector3::from(xyz),
             epsilon = 1e-6
         );
-        let actual = Vector4::from(pose.orientation);
-        let reference = Vector4::from(wxyz);
-        assert_abs_diff_eq!(actual.dot(&reference).abs(), 1.0, epsilon = 1e-6);
+        assert_abs_diff_eq!(
+            Vector4::from(pose.orientation),
+            Vector4::from(wxyz),
+            epsilon = 1e-6
+        );
+    }
+
+    #[test_case(START_POSE)]
+    #[test_case([0.0; 6])]
+    #[test_case([1.0, -1.2, 2.0, -0.5, -1.0, 2.5])]
+    fn recorder_palm_is_palm(joints: Joints) {
+        assert_eq!(recorder_palm_pose(&joints), palm_pose(&joints));
     }
 
     /// What launch.xml gives `robot_state_publisher`, which needs `robotiq_description` sourced.
@@ -242,54 +258,15 @@ mod tests {
         assert_abs_diff_eq!(dh.to_homogeneous(), urdf.to_homogeneous(), epsilon = 1e-6);
     }
 
-    #[test_case(&ARM_URDF)]
-    #[test_case(&GRIPPER_URDF)]
-    fn bracket_matches_urdf(urdf: &Document<'_>) {
-        let urdf = urdf_pose(urdf, "tool0", "gripper_mount", &[0.0; 6]).unwrap();
-
-        assert_abs_diff_eq!(
-            tool0_to_gripper_mount().to_homogeneous(),
-            urdf.to_homogeneous(),
-            epsilon = 1e-6
-        );
-    }
-
-    /// The palm's x is the fingers' closing axis and its y the approach.
+    /// The palm has the 2F-140's own axes: the approach on z and the fingers' axis on y.
     #[test]
     fn palm_axes_match_gripper() {
-        let gripper = gripper_pose("robotiq_140_base_link");
-
-        let palm_in_gripper =
-            gripper.inverse() * tool0_to_gripper_mount() * gripper_mount_to_palm();
-
-        let palm_axes_in_gripper = [Vector3::y(), Vector3::z(), Vector3::x()];
         assert_abs_diff_eq!(
-            palm_in_gripper.rotation.to_rotation_matrix(),
-            Rotation3::from_basis_unchecked(&palm_axes_in_gripper),
+            tool0_to_palm().rotation.to_rotation_matrix(),
+            gripper_pose("robotiq_140_base_link")
+                .rotation
+                .to_rotation_matrix(),
             epsilon = 1e-6
-        );
-    }
-
-    /// The example is the training simulation's, whose gripper is bolted straight onto the flange.
-    #[test]
-    #[expect(
-        clippy::approx_constant,
-        reason = "the contract's example pose, as written"
-    )]
-    fn contract_example() {
-        let joints = [-0.2055, -0.60, 1.15, -3.60, 1.5708, 0.0];
-
-        let pose = PalmPose::new(&(tool0_pose(&joints) * gripper_mount_to_palm()));
-
-        assert_abs_diff_eq!(
-            Vector3::from(pose.position),
-            Vector3::new(0.8951, -0.0087, 0.2514),
-            epsilon = 0.001
-        );
-        assert_abs_diff_eq!(
-            Vector4::from(pose.orientation),
-            Vector4::new(-0.0289, -0.6302, 0.7751, 0.0355),
-            epsilon = 0.001
         );
     }
 }
